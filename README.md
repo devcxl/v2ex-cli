@@ -1,5 +1,8 @@
 # v2ex-cli
 
+[![CI](https://github.com/devcxl/v2ex-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/devcxl/v2ex-cli/actions/workflows/ci.yml)
+[![Release](https://github.com/devcxl/v2ex-cli/actions/workflows/release.yml/badge.svg)](https://github.com/devcxl/v2ex-cli/actions/workflows/release.yml)
+
 基于 Go 标准库实现的 V2EX API 2.0 命令行工具，覆盖 [V2EX API 文档](https://www.v2ex.com/help/api) 中的全部接口（包括文档正文中的 `POST tokens`），同时面向人类用户和 AI Agent。
 
 - 零第三方依赖，编译为单个二进制；开发需要 Go 1.22+
@@ -194,6 +197,7 @@ make fmt       # gofmt
 make vet       # go vet
 make test      # go test ./...
 make build     # 构建 bin/v2ex
+make dist VERSION=0.1.0  # 本地生成跨平台发布包和 checksums.txt 到 dist/
 make smoke     # 对真实 API 执行只读冒烟测试（需要有效令牌和 jq）
 ```
 
@@ -202,11 +206,51 @@ make smoke     # 对真实 API 执行只读冒烟测试（需要有效令牌和 
 - `scripts/smoke.sh` 只对真实 API 执行 7 个只读接口，以及无效令牌、缺少 `--yes`、非法参数等安全错误路径；脚本不包含任何变更请求，也不读取或打印 `.env` 内容。
 - 变更操作（删除提醒、创建令牌、置顶、boost）会修改真实账号数据或消耗铜币，因此自动化测试通过 mock 验证其请求格式与成功分支，不提供真实写请求的冒烟脚本。
 
+## CI/CD
+
+GitHub Actions 工作流位于 `.github/workflows/`，所有 Action 固定到完整 commit SHA 并附带版本注释；仓库默认 `GITHUB_TOKEN` 权限为只读，工作流按最小权限显式声明。
+
+### CI（`.github/workflows/ci.yml`）
+
+触发条件：推送到 `main`、任意 Pull Request、手动 `workflow_dispatch`。PR 上新的推送会取消旧运行，`main` 上的运行不会互相取消。
+
+| Job | 内容 |
+| --- | --- |
+| `lint` | `gofmt` 格式检查、`go vet ./...`、`bash -n scripts/*.sh` |
+| `test` | 矩阵：Ubuntu / macOS / Windows × Go `1.22.x`（`go.mod` 最低版本）与 `stable`；Ubuntu + stable 运行 `go test -race` 并把覆盖率写入 Job Summary |
+| `build` | 运行 `scripts/build-release.sh 0.0.0-ci` 交叉编译全部发布目标，校验 `checksums.txt`，解压并冒烟测试 Linux 二进制 |
+
+测试完全基于 `httptest`，不需要真实 `V2EX_TOKEN`，也不访问 V2EX API。项目没有第三方 Go 模块，因此显式关闭 `setup-go` 的模块缓存。
+
+### CD（`.github/workflows/release.yml`）
+
+触发条件：推送 `v*` 标签，或在 Actions 页面手动运行 `Release` 并填写已存在的标签（例如 `v0.1.0`）。
+
+1. `verify`：校验标签格式为 `v<major>.<minor>.<patch>`（可带 `-prerelease` / `+build`），执行格式检查、`go vet`、`go test -race` 和脚本语法检查。
+2. `release`（仅此 Job 拥有 `contents: write`）：调用 `scripts/build-release.sh` 构建 6 个目标（Linux/macOS/Windows × amd64/arm64，`CGO_ENABLED=0`、`-trimpath`、`-s -w`），生成 `tar.gz` / `zip` 与 `checksums.txt`，校验校验和并冒烟测试 Linux 二进制，然后用 `gh release create` 创建 GitHub Release 并自动生成发布说明。
+3. 带 `-` 的标签（如 `v0.2.0-rc.1`）自动标记为 prerelease；同名 Release 已存在时改为 `gh release upload --clobber`，重跑工作流是幂等的。
+
+发布新版本：
+
+```bash
+git tag -a v0.1.0 -m "v2ex-cli v0.1.0"
+git push origin v0.1.0
+```
+
+发布包命名：`v2ex_<version>_<os>_<arch>.tar.gz`（Linux/macOS）或 `.zip`（Windows），每个包内含二进制和 `README.md`。
+
+### 依赖更新
+
+`.github/dependabot.yml` 每周检查 `github-actions` 和 `gomod` 更新，按生态分组提交 PR（前缀分别为 `ci` 和 `chore`），由上面的 CI 自动验证。
+
 目录结构：
 
 ```text
-cmd/v2ex/             程序入口、TTY 检测、版本注入
-internal/v2ex/        API 客户端、错误与速率限制解析、类型定义、.env 解析
-internal/cli/         参数解析、命令分发、确认流程、输出投影、文本渲染、帮助
-scripts/smoke.sh      真实 API 冒烟脚本
+.github/workflows/       CI 与发布工作流
+.github/dependabot.yml   GitHub Actions / Go 模块依赖更新
+cmd/v2ex/                程序入口、TTY 检测、版本注入
+internal/v2ex/           API 客户端、错误与速率限制解析、类型定义、.env 解析
+internal/cli/            参数解析、命令分发、确认流程、输出投影、文本渲染、帮助
+scripts/build-release.sh 跨平台发布包与校验和构建脚本
+scripts/smoke.sh         真实 API 只读冒烟脚本
 ```
