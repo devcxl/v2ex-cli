@@ -17,21 +17,21 @@ func renderText(resp *v2ex.Response, call *apiCall, out outputOptions, loc *time
 	var text string
 	var err error
 	switch call.kind {
-	case "notifications":
+	case kindNotifications:
 		text, err = renderNotifications(env, loc)
-	case "member":
+	case kindMember:
 		text, err = renderMemberResult(env, loc)
-	case "token show":
+	case kindTokenShow:
 		text, err = renderTokenResult(env, loc, "当前令牌", out.showToken)
-	case "token create":
+	case kindTokenCreate:
 		text, err = renderTokenResult(env, loc, "新令牌已创建（请立即保存，之后可能无法再次完整查看）", true)
-	case "node":
+	case kindNode:
 		text, err = renderNodeResult(env, loc)
-	case "node topics":
+	case kindNodeTopics:
 		text, err = renderNodeTopics(env, call, loc)
-	case "topic":
+	case kindTopic:
 		text, err = renderTopicResult(env, loc)
-	case "replies":
+	case kindReplies:
 		text, err = renderReplies(env, call, loc)
 	default:
 		text = renderMessage(env)
@@ -45,18 +45,42 @@ func renderText(resp *v2ex.Response, call *apiCall, out outputOptions, loc *time
 	return sanitizeTerminalText(text), nil
 }
 
-func renderMessage(env v2ex.Envelope) string {
+func decodeResult[T any](raw json.RawMessage, subject string) (T, error) {
+	var value T
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return value, fmt.Errorf("解析%s失败: %w", subject, err)
+	}
+	return value, nil
+}
+
+func apiMessage(env v2ex.Envelope) string {
 	message := strings.TrimSpace(env.Message)
 	if message == "" {
-		message = "操作成功"
+		return "操作成功"
 	}
-	return message + "\n"
+	return message
+}
+
+func renderMessage(env v2ex.Envelope) string {
+	return apiMessage(env) + "\n"
+}
+
+func writeField(b *strings.Builder, label, value string) {
+	if value != "" {
+		fmt.Fprintf(b, "%s: %s\n", label, value)
+	}
+}
+
+func writeTimeField(b *strings.Builder, label string, unix int64, loc *time.Location) {
+	if unix > 0 {
+		writeField(b, label, formatTime(unix, loc))
+	}
 }
 
 func renderNotifications(env v2ex.Envelope, loc *time.Location) (string, error) {
-	var items []v2ex.Notification
-	if err := json.Unmarshal(env.Result, &items); err != nil {
-		return "", fmt.Errorf("解析提醒数据失败: %w", err)
+	items, err := decodeResult[[]v2ex.Notification](env.Result, "提醒数据")
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	header := strings.TrimSpace(env.Message)
@@ -81,34 +105,38 @@ func renderNotifications(env v2ex.Envelope, loc *time.Location) (string, error) 
 			text = "（无正文）"
 		}
 		fmt.Fprintf(&b, "  %s\n", text)
-		if item.Payload != nil {
-			payload := normalizeNewlines(*item.Payload)
-			payload = strings.Trim(payload, "\n")
-			if strings.TrimSpace(payload) != "" {
-				for j, line := range strings.Split(payload, "\n") {
-					line = strings.TrimRight(line, " \t")
-					if j == 0 {
-						if line == "" {
-							b.WriteString("  内容:\n")
-						} else {
-							fmt.Fprintf(&b, "  内容: %s\n", line)
-						}
-					} else if line == "" {
-						b.WriteString("\n")
-					} else {
-						fmt.Fprintf(&b, "        %s\n", line)
-					}
-				}
-			}
-		}
+		writeNotificationPayload(&b, item.Payload)
 	}
 	return b.String(), nil
 }
 
+func writeNotificationPayload(b *strings.Builder, payload *string) {
+	if payload == nil {
+		return
+	}
+	text := strings.Trim(normalizeNewlines(*payload), "\n")
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimRight(line, " \t")
+		switch {
+		case i == 0 && line == "":
+			b.WriteString("  内容:\n")
+		case i == 0:
+			fmt.Fprintf(b, "  内容: %s\n", line)
+		case line == "":
+			b.WriteString("\n")
+		default:
+			fmt.Fprintf(b, "        %s\n", line)
+		}
+	}
+}
+
 func renderMemberResult(env v2ex.Envelope, loc *time.Location) (string, error) {
-	var member v2ex.Member
-	if err := json.Unmarshal(env.Result, &member); err != nil {
-		return "", fmt.Errorf("解析会员数据失败: %w", err)
+	member, err := decodeResult[v2ex.Member](env.Result, "会员数据")
+	if err != nil {
+		return "", err
 	}
 	return renderMember(member, loc), nil
 }
@@ -120,42 +148,18 @@ func renderMember(m v2ex.Member, loc *time.Location) string {
 		name = "（未知用户）"
 	}
 	fmt.Fprintf(&b, "%s（ID %d）\n", name, m.ID)
-	if m.URL != "" {
-		fmt.Fprintf(&b, "URL: %s\n", m.URL)
-	}
-	if avatar := firstNonEmpty(m.Avatar, m.AvatarNormal, m.AvatarLarge); avatar != "" {
-		fmt.Fprintf(&b, "头像: %s\n", avatar)
-	}
-	if v := textValue(m.Bio); v != "" {
-		fmt.Fprintf(&b, "简介: %s\n", oneLine(v))
-	}
-	if v := textValue(m.Tagline); v != "" {
-		fmt.Fprintf(&b, "签名: %s\n", oneLine(v))
-	}
-	if v := textValue(m.Location); v != "" {
-		fmt.Fprintf(&b, "所在地: %s\n", v)
-	}
-	if v := textValue(m.Website); v != "" {
-		fmt.Fprintf(&b, "网站: %s\n", v)
-	}
-	if v := textValue(m.GitHub); v != "" {
-		fmt.Fprintf(&b, "GitHub: %s\n", v)
-	}
-	if v := textValue(m.Twitter); v != "" {
-		fmt.Fprintf(&b, "Twitter: %s\n", v)
-	}
-	if v := textValue(m.PSN); v != "" {
-		fmt.Fprintf(&b, "PSN: %s\n", v)
-	}
-	if v := textValue(m.BTC); v != "" {
-		fmt.Fprintf(&b, "BTC: %s\n", v)
-	}
-	if m.Created > 0 {
-		fmt.Fprintf(&b, "创建时间: %s\n", formatTime(m.Created, loc))
-	}
-	if m.LastModified > 0 {
-		fmt.Fprintf(&b, "最后更新: %s\n", formatTime(m.LastModified, loc))
-	}
+	writeField(&b, "URL", m.URL)
+	writeField(&b, "头像", firstNonEmpty(m.Avatar, m.AvatarNormal, m.AvatarLarge))
+	writeField(&b, "简介", oneLine(textValue(m.Bio)))
+	writeField(&b, "签名", oneLine(textValue(m.Tagline)))
+	writeField(&b, "所在地", textValue(m.Location))
+	writeField(&b, "网站", textValue(m.Website))
+	writeField(&b, "GitHub", textValue(m.GitHub))
+	writeField(&b, "Twitter", textValue(m.Twitter))
+	writeField(&b, "PSN", textValue(m.PSN))
+	writeField(&b, "BTC", textValue(m.BTC))
+	writeTimeField(&b, "创建时间", m.Created, loc)
+	writeTimeField(&b, "最后更新", m.LastModified, loc)
 	switch {
 	case m.Pro > 0:
 		fmt.Fprintf(&b, "PRO: tier %d（到期时间 %s）\n", m.ProTier, formatTime(m.Pro, loc))
@@ -168,9 +172,9 @@ func renderMember(m v2ex.Member, loc *time.Location) string {
 }
 
 func renderNodeResult(env v2ex.Envelope, loc *time.Location) (string, error) {
-	var node v2ex.Node
-	if err := json.Unmarshal(env.Result, &node); err != nil {
-		return "", fmt.Errorf("解析节点数据失败: %w", err)
+	node, err := decodeResult[v2ex.Node](env.Result, "节点数据")
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	title := strings.TrimSpace(node.Title)
@@ -178,27 +182,15 @@ func renderNodeResult(env v2ex.Envelope, loc *time.Location) (string, error) {
 		title = node.Name
 	}
 	fmt.Fprintf(&b, "%s（%s）· 节点 #%d\n", title, node.Name, node.ID)
-	if node.URL != "" {
-		fmt.Fprintf(&b, "URL: %s\n", node.URL)
-	}
+	writeField(&b, "URL", node.URL)
 	if node.Topics > 0 {
 		fmt.Fprintf(&b, "主题数: %d\n", node.Topics)
 	}
-	if node.Created > 0 {
-		fmt.Fprintf(&b, "创建时间: %s\n", formatTime(node.Created, loc))
-	}
-	if node.LastModified > 0 {
-		fmt.Fprintf(&b, "最后更新: %s\n", formatTime(node.LastModified, loc))
-	}
-	if header := strings.TrimSpace(node.Header); header != "" {
-		fmt.Fprintf(&b, "节点说明: %s\n", oneLine(header))
-	}
-	if footer := strings.TrimSpace(node.Footer); footer != "" {
-		fmt.Fprintf(&b, "Footer: %s\n", oneLine(footer))
-	}
-	if node.Avatar != "" {
-		fmt.Fprintf(&b, "头像: %s\n", node.Avatar)
-	}
+	writeTimeField(&b, "创建时间", node.Created, loc)
+	writeTimeField(&b, "最后更新", node.LastModified, loc)
+	writeField(&b, "节点说明", oneLine(node.Header))
+	writeField(&b, "Footer", oneLine(node.Footer))
+	writeField(&b, "头像", node.Avatar)
 	if node.FounderID > 0 {
 		fmt.Fprintf(&b, "创建者 ID: %d\n", node.FounderID)
 	}
@@ -211,29 +203,19 @@ func renderTokenResult(env v2ex.Envelope, loc *time.Location, title string, reve
 		if err := json.Unmarshal(env.Result, &info); err != nil {
 			// token create may return a scalar or an unexpected shape; fall back
 			// to the API message rather than failing the whole command.
-			message := strings.TrimSpace(env.Message)
-			if message == "" {
-				message = "操作成功"
-			}
-			return message + "\n", nil
+			return renderMessage(env), nil
 		}
 	}
 	hasData := info.Scope != "" || info.Token != "" || info.Expiration != nil ||
 		info.GoodForDays != nil || info.Created != nil || info.LastUsed != nil || info.TotalUsed != nil
 	if !hasData {
-		message := strings.TrimSpace(env.Message)
-		if message == "" {
-			message = "操作成功"
-		}
-		return message + "\n", nil
+		return renderMessage(env), nil
 	}
 
 	var b strings.Builder
 	b.WriteString(title)
 	b.WriteString("\n")
-	if info.Scope != "" {
-		fmt.Fprintf(&b, "Scope: %s\n", info.Scope)
-	}
+	writeField(&b, "Scope", info.Scope)
 	if info.Created != nil && *info.Created > 0 {
 		fmt.Fprintf(&b, "创建时间: %s\n", formatTime(*info.Created, loc))
 	}
@@ -267,9 +249,9 @@ func renderTokenResult(env v2ex.Envelope, loc *time.Location, title string, reve
 }
 
 func renderNodeTopics(env v2ex.Envelope, call *apiCall, loc *time.Location) (string, error) {
-	var topics []v2ex.Topic
-	if err := json.Unmarshal(env.Result, &topics); err != nil {
-		return "", fmt.Errorf("解析主题列表失败: %w", err)
+	topics, err := decodeResult[[]v2ex.Topic](env.Result, "主题列表")
+	if err != nil {
+		return "", err
 	}
 	prefix := "主题列表"
 	if call.subject != "" {
@@ -285,18 +267,11 @@ func renderNodeTopics(env v2ex.Envelope, call *apiCall, loc *time.Location) (str
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "ID\t回复\t最后活动\t标题")
 	for _, topic := range topics {
-		activity := topic.LastTouched
-		if activity == 0 {
-			activity = topic.LastModified
-		}
-		if activity == 0 {
-			activity = topic.Created
-		}
 		title := oneLine(topic.Title)
 		if title == "" {
 			title = "（无标题）"
 		}
-		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\n", topic.ID, topic.Replies, formatTime(activity, loc), title)
+		fmt.Fprintf(tw, "%d\t%d\t%s\t%s\n", topic.ID, topic.Replies, formatTime(topicActivity(topic), loc), title)
 	}
 	if err := tw.Flush(); err != nil {
 		return "", err
@@ -305,9 +280,9 @@ func renderNodeTopics(env v2ex.Envelope, call *apiCall, loc *time.Location) (str
 }
 
 func renderTopicResult(env v2ex.Envelope, loc *time.Location) (string, error) {
-	var topic v2ex.Topic
-	if err := json.Unmarshal(env.Result, &topic); err != nil {
-		return "", fmt.Errorf("解析主题数据失败: %w", err)
+	topic, err := decodeResult[v2ex.Topic](env.Result, "主题数据")
+	if err != nil {
+		return "", err
 	}
 	var b strings.Builder
 	title := oneLine(topic.Title)
@@ -315,9 +290,7 @@ func renderTopicResult(env v2ex.Envelope, loc *time.Location) (string, error) {
 		title = "（无标题）"
 	}
 	fmt.Fprintf(&b, "%s（主题 #%d）\n", title, topic.ID)
-	if topic.URL != "" {
-		fmt.Fprintf(&b, "URL: %s\n", topic.URL)
-	}
+	writeField(&b, "URL", topic.URL)
 	if topic.Node != nil {
 		nodeTitle := strings.TrimSpace(topic.Node.Title)
 		if nodeTitle == "" {
@@ -332,18 +305,9 @@ func renderTopicResult(env v2ex.Envelope, loc *time.Location) (string, error) {
 		}
 		fmt.Fprintf(&b, "作者: %s（ID %d）\n", author, topic.Member.ID)
 	}
-	if topic.Created > 0 {
-		fmt.Fprintf(&b, "创建时间: %s\n", formatTime(topic.Created, loc))
-	}
-	activity := topic.LastTouched
-	if activity == 0 {
-		activity = topic.LastModified
-	}
-	if activity == 0 {
-		activity = topic.Created
-	}
-	if activity > 0 {
-		fmt.Fprintf(&b, "最后活动: %s\n", formatTime(activity, loc))
+	writeTimeField(&b, "创建时间", topic.Created, loc)
+	if activity := topicActivity(topic); activity > 0 {
+		writeField(&b, "最后活动", formatTime(activity, loc))
 	}
 	fmt.Fprintf(&b, "回复: %d · 收藏: %d · 感谢: %d\n", topic.Replies, topic.Stars, topic.Thanks)
 	if lastReply := strings.TrimSpace(topic.LastReplyBy); lastReply != "" {
@@ -377,9 +341,9 @@ func renderTopicResult(env v2ex.Envelope, loc *time.Location) (string, error) {
 }
 
 func renderReplies(env v2ex.Envelope, call *apiCall, loc *time.Location) (string, error) {
-	var replies []v2ex.Reply
-	if err := json.Unmarshal(env.Result, &replies); err != nil {
-		return "", fmt.Errorf("解析回复列表失败: %w", err)
+	replies, err := decodeResult[[]v2ex.Reply](env.Result, "回复列表")
+	if err != nil {
+		return "", err
 	}
 	prefix := "回复列表"
 	if call.subject != "" {
@@ -401,6 +365,19 @@ func renderReplies(env v2ex.Envelope, call *apiCall, loc *time.Location) (string
 		b.WriteString(indentBlock(reply.Content, "  "))
 	}
 	return b.String(), nil
+}
+
+// topicActivity returns the most recent activity timestamp available for a
+// topic: last reply/activity, falling back to last modification and creation.
+func topicActivity(topic v2ex.Topic) int64 {
+	switch {
+	case topic.LastTouched > 0:
+		return topic.LastTouched
+	case topic.LastModified > 0:
+		return topic.LastModified
+	default:
+		return topic.Created
+	}
 }
 
 func paginationHeader(prefix string, page int, pagination *v2ex.Pagination) string {

@@ -111,12 +111,18 @@ func (a *App) outputForParsed(p *parsedArgs) outputOptions {
 	if p.isSet("json") && p.boolValue("json") {
 		pref = "json"
 	}
-	compact := p.boolValue("compact")
+	return a.errorOutput(pref, p.boolValue("compact"), p.isSet("select"))
+}
+
+// errorOutput resolves how errors are rendered when the normal output options
+// may not be fully valid. An explicit text format wins; otherwise JSON is used
+// for explicit JSON, compact/select requests, or non-TTY output.
+func (a *App) errorOutput(pref string, compact, forceJSON bool) outputOptions {
 	if pref == "text" {
 		return outputOptions{format: "text", compact: compact}
 	}
 	return outputOptions{
-		format:  a.pickFormat(pref, compact || p.isSet("select")),
+		format:  a.pickFormat(pref, compact || forceJSON),
 		compact: compact,
 	}
 }

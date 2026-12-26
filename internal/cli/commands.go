@@ -140,6 +140,9 @@ func validateFlags(p *parsedArgs, spec commandSpec) error {
 		}
 		return fmt.Errorf("选项 --%s 不适用于命令 %q", name, spec.key)
 	}
+	if p.isSet("select") && !spec.supportsSelect {
+		return fmt.Errorf("选项 --select 不适用于命令 %q（仅支持返回数据的查询命令）", spec.key)
+	}
 	return nil
 }
 
@@ -175,6 +178,19 @@ func parsePositiveInt(raw, label string) (int64, error) {
 	return n, nil
 }
 
+const (
+	maxPageNumber = 1<<31 - 1
+	topicIDHint   = "topic_id 示例: 1"
+)
+
+func parseIDArg(raw, label, hint string) (int64, *cliError) {
+	id, err := parsePositiveInt(raw, label)
+	if err != nil {
+		return 0, usageError("invalid_id", err.Error(), hint)
+	}
+	return id, nil
+}
+
 func parsePageFlag(p *parsedArgs) (int, *cliError) {
 	raw, ok := p.stringValue("page")
 	if !ok {
@@ -184,10 +200,14 @@ func parsePageFlag(p *parsedArgs) (int, *cliError) {
 	if err != nil {
 		return 0, usageError("invalid_page", err.Error()+"; 分页页码从 1 开始", "示例: --page 2")
 	}
-	if n > int64(^uint32(0)>>1) {
+	if n > maxPageNumber {
 		return 0, usageError("invalid_page", fmt.Sprintf("--page 值过大: %q", raw), "分页页码从 1 开始")
 	}
 	return int(n), nil
+}
+
+func pageQuery(page int) url.Values {
+	return url.Values{"p": {strconv.Itoa(page)}}
 }
 
 func validateNodeName(name string) error {
@@ -263,12 +283,27 @@ type createTokenBody struct {
 	Expiration int    `json:"expiration"`
 }
 
+// renderKind selects the text renderer for a command's response.
+type renderKind string
+
+const (
+	kindNotifications renderKind = "notifications"
+	kindMessage       renderKind = "message"
+	kindMember        renderKind = "member"
+	kindTokenShow     renderKind = "token show"
+	kindTokenCreate   renderKind = "token create"
+	kindNode          renderKind = "node"
+	kindNodeTopics    renderKind = "node topics"
+	kindTopic         renderKind = "topic"
+	kindReplies       renderKind = "replies"
+)
+
 type apiCall struct {
 	method        string
 	path          string
 	query         url.Values
 	body          any
-	kind          string
+	kind          renderKind
 	page          int
 	subject       string
 	confirmPrompt string
@@ -284,28 +319,28 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 		return &apiCall{
 			method: "GET",
 			path:   "/notifications",
-			query:  url.Values{"p": {strconv.Itoa(page)}},
-			kind:   "notifications",
+			query:  pageQuery(page),
+			kind:   kindNotifications,
 			page:   page,
 		}, nil
 
 	case "notifications delete":
-		id, err := parsePositiveInt(args[0], "<notification_id>")
+		id, err := parseIDArg(args[0], "<notification_id>", "notification_id 示例: 123456")
 		if err != nil {
-			return nil, usageError("invalid_id", err.Error(), "notification_id 示例: 123456")
+			return nil, err
 		}
 		return &apiCall{
 			method:        "DELETE",
 			path:          fmt.Sprintf("/notifications/%d", id),
-			kind:          "message",
+			kind:          kindMessage,
 			confirmPrompt: fmt.Sprintf("确认删除提醒 #%d？此操作不可撤销。", id),
 		}, nil
 
 	case "member":
-		return &apiCall{method: "GET", path: "/member", kind: "member"}, nil
+		return &apiCall{method: "GET", path: "/member", kind: kindMember}, nil
 
 	case "token show":
-		return &apiCall{method: "GET", path: "/token", kind: "token show"}, nil
+		return &apiCall{method: "GET", path: "/token", kind: kindTokenShow}, nil
 
 	case "token create":
 		rawScope, ok := p.stringValue("scope")
@@ -328,7 +363,7 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 			method: "POST",
 			path:   "/tokens",
 			body:   createTokenBody{Scope: scope, Expiration: expiration},
-			kind:   "token create",
+			kind:   kindTokenCreate,
 			confirmPrompt: fmt.Sprintf("确认创建新令牌（scope=%s，有效期 %s）？请妥善保存返回的令牌。",
 				scope, expirationLabel(expiration)),
 		}, nil
@@ -341,7 +376,7 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 		return &apiCall{
 			method: "GET",
 			path:   "/nodes/" + url.PathEscape(name),
-			kind:   "node",
+			kind:   kindNode,
 		}, nil
 
 	case "nodes topics":
@@ -356,23 +391,23 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 		return &apiCall{
 			method:  "GET",
 			path:    "/nodes/" + url.PathEscape(name) + "/topics",
-			query:   url.Values{"p": {strconv.Itoa(page)}},
-			kind:    "node topics",
+			query:   pageQuery(page),
+			kind:    kindNodeTopics,
 			page:    page,
 			subject: name,
 		}, nil
 
 	case "topics get":
-		id, err := parsePositiveInt(args[0], "<topic_id>")
+		id, err := parseIDArg(args[0], "<topic_id>", topicIDHint)
 		if err != nil {
-			return nil, usageError("invalid_id", err.Error(), "topic_id 示例: 1")
+			return nil, err
 		}
-		return &apiCall{method: "GET", path: fmt.Sprintf("/topics/%d", id), kind: "topic"}, nil
+		return &apiCall{method: "GET", path: fmt.Sprintf("/topics/%d", id), kind: kindTopic}, nil
 
 	case "topics replies":
-		id, err := parsePositiveInt(args[0], "<topic_id>")
+		id, err := parseIDArg(args[0], "<topic_id>", topicIDHint)
 		if err != nil {
-			return nil, usageError("invalid_id", err.Error(), "topic_id 示例: 1")
+			return nil, err
 		}
 		page, pageErr := parsePageFlag(p)
 		if pageErr != nil {
@@ -381,16 +416,16 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 		return &apiCall{
 			method:  "GET",
 			path:    fmt.Sprintf("/topics/%d/replies", id),
-			query:   url.Values{"p": {strconv.Itoa(page)}},
-			kind:    "replies",
+			query:   pageQuery(page),
+			kind:    kindReplies,
 			page:    page,
 			subject: strconv.FormatInt(id, 10),
 		}, nil
 
 	case "topics set-sticky":
-		id, err := parsePositiveInt(args[0], "<topic_id>")
+		id, err := parseIDArg(args[0], "<topic_id>", topicIDHint)
 		if err != nil {
-			return nil, usageError("invalid_id", err.Error(), "topic_id 示例: 1")
+			return nil, err
 		}
 		duration := "15min"
 		if raw, ok := p.stringValue("duration"); ok {
@@ -404,19 +439,19 @@ func prepareCall(spec commandSpec, args []string, p *parsedArgs) (*apiCall, *cli
 			method:        "POST",
 			path:          fmt.Sprintf("/topics/%d/set-sticky", id),
 			query:         url.Values{"duration": {duration}},
-			kind:          "message",
+			kind:          kindMessage,
 			confirmPrompt: fmt.Sprintf("确认置顶主题 #%d（时长 %s）？", id, duration),
 		}, nil
 
 	case "topics boost":
-		id, err := parsePositiveInt(args[0], "<topic_id>")
+		id, err := parseIDArg(args[0], "<topic_id>", topicIDHint)
 		if err != nil {
-			return nil, usageError("invalid_id", err.Error(), "topic_id 示例: 1")
+			return nil, err
 		}
 		return &apiCall{
 			method:        "POST",
 			path:          fmt.Sprintf("/topics/%d/boost", id),
-			kind:          "message",
+			kind:          kindMessage,
 			confirmPrompt: fmt.Sprintf("确认将主题 #%d 放置到首页？仅主题作者本人可操作，费用为 100 铜币起（较早的主题费用更高）。", id),
 		}, nil
 	}

@@ -89,12 +89,7 @@ func (a *App) Run(args []string) int {
 		if len(targets) > 0 && targets[0] == "help" {
 			targets = targets[1:]
 		}
-		text, helpErr := helpFor(targets)
-		if helpErr != nil {
-			return a.fail(a.outputForParsed(p), usageError("unknown_help_topic", helpErr.Error(), "运行 'v2ex --help' 查看全部命令。"))
-		}
-		_, _ = io.WriteString(a.stdout(), text)
-		return 0
+		return a.showHelp(targets, a.outputForParsed(p))
 	}
 	if p.boolValue("version") {
 		_, _ = fmt.Fprintln(a.stdout(), a.versionString())
@@ -107,31 +102,9 @@ func (a *App) Run(args []string) int {
 
 	switch p.positionals[0] {
 	case "help":
-		text, helpErr := helpFor(p.positionals[1:])
-		if helpErr != nil {
-			return a.fail(a.outputForParsed(p), usageError("unknown_help_topic", helpErr.Error(), "运行 'v2ex --help' 查看全部命令。"))
-		}
-		_, _ = io.WriteString(a.stdout(), text)
-		return 0
-
+		return a.showHelp(p.positionals[1:], a.outputForParsed(p))
 	case "version":
-		out, outErr := a.resolveOutput(p)
-		if outErr != nil {
-			return a.fail(a.outputForParsed(p), outErr)
-		}
-		versionSpec := commandSpec{key: "version", group: "version", allowedFlags: noLocalFlags}
-		if len(p.positionals) > 1 {
-			return a.fail(out, usageError("unexpected_argument",
-				fmt.Sprintf("命令 %q 不接受位置参数，但收到 %q", "version", strings.Join(p.positionals[1:], " ")),
-				"运行 'v2ex version' 或 'v2ex --help'。"))
-		}
-		if err := validateFlags(p, versionSpec); err != nil {
-			return a.fail(out, usageError("flag_not_allowed", err.Error(), hintForCommand(versionSpec)))
-		}
-		if p.isSet("select") {
-			return a.fail(out, usageError("flag_not_allowed", `选项 --select 不适用于命令 "version"`, hintForCommand(versionSpec)))
-		}
-		return a.printVersion(out)
+		return a.runVersion(p)
 	}
 
 	spec, rest, resolveErr := resolveCommand(p.positionals)
@@ -146,11 +119,6 @@ func (a *App) Run(args []string) int {
 	if err := validateFlags(p, spec); err != nil {
 		return a.fail(out, usageError("flag_not_allowed", err.Error(), hintForCommand(spec)))
 	}
-	if p.isSet("select") && !spec.supportsSelect {
-		return a.fail(out, usageError("flag_not_allowed",
-			fmt.Sprintf("选项 --select 不适用于命令 %q（仅支持返回数据的查询命令）", spec.key),
-			hintForCommand(spec)))
-	}
 	if argErr := checkArgCount(spec, rest); argErr != nil {
 		if argErr.Hint == "" {
 			argErr.Hint = hintForCommand(spec)
@@ -159,6 +127,32 @@ func (a *App) Run(args []string) int {
 	}
 
 	return a.execute(out, p, spec, rest)
+}
+
+func (a *App) showHelp(targets []string, out outputOptions) int {
+	text, err := helpFor(targets)
+	if err != nil {
+		return a.fail(out, usageError("unknown_help_topic", err.Error(), "运行 'v2ex --help' 查看全部命令。"))
+	}
+	_, _ = io.WriteString(a.stdout(), text)
+	return 0
+}
+
+func (a *App) runVersion(p *parsedArgs) int {
+	out, outErr := a.resolveOutput(p)
+	if outErr != nil {
+		return a.fail(a.outputForParsed(p), outErr)
+	}
+	spec := commandSpec{key: "version", group: "version", allowedFlags: noLocalFlags}
+	if len(p.positionals) > 1 {
+		return a.fail(out, usageError("unexpected_argument",
+			fmt.Sprintf("命令 %q 不接受位置参数，但收到 %q", "version", strings.Join(p.positionals[1:], " ")),
+			"运行 'v2ex version' 或 'v2ex --help'。"))
+	}
+	if err := validateFlags(p, spec); err != nil {
+		return a.fail(out, usageError("flag_not_allowed", err.Error(), hintForCommand(spec)))
+	}
+	return a.printVersion(out)
 }
 
 func (a *App) printVersion(out outputOptions) int {
@@ -297,16 +291,7 @@ func (a *App) promptConfirmation(prompt string) *cliError {
 
 func (a *App) fail(out outputOptions, e *cliError) int {
 	if out.format == "json" {
-		payload := errorEnvelope{
-			Success: false,
-			Error: errorBody{
-				Code:      e.Code,
-				Message:   e.Message,
-				Status:    e.Status,
-				RateLimit: e.RateLimit,
-				Hint:      e.Hint,
-			},
-		}
+		payload := errorEnvelope{Success: false, Error: e}
 		if err := encodeJSON(a.stderr(), payload, out.compact); err != nil {
 			_, _ = fmt.Fprintf(a.stderr(), "错误: %s\n", e.Message)
 		}

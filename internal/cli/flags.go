@@ -117,9 +117,6 @@ func (p *parsedArgs) parseShort(arg string, args []string, index *int) error {
 	if def, ok := shortFlags[name]; ok {
 		return p.assign(def, value, hasValue, args, index, "-"+name)
 	}
-	if def, ok := shortFlags[body]; ok {
-		return p.assign(def, "", false, args, index, "-"+body)
-	}
 
 	// Attached value for a string flag, e.g. -p2 or -fjson.
 	if len(body) > 1 {
@@ -232,13 +229,7 @@ func (a *App) detectOutputIntent(args []string) outputOptions {
 	if jsonTrue {
 		pref = "json"
 	}
-	if pref == "text" {
-		return outputOptions{format: "text", compact: compact}
-	}
-	return outputOptions{
-		format:  a.pickFormat(pref, compact || selectSet),
-		compact: compact,
-	}
+	return a.errorOutput(pref, compact, selectSet)
 }
 
 func normalizeFormatPref(raw string) string {

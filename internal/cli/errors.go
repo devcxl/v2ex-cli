@@ -9,21 +9,16 @@ import (
 )
 
 type cliError struct {
-	Code      string
-	Message   string
-	Hint      string
-	Status    int
-	RateLimit *v2ex.RateLimit
+	Code      string          `json:"code"`
+	Message   string          `json:"message"`
+	Status    int             `json:"status,omitempty"`
+	RateLimit *v2ex.RateLimit `json:"rate_limit,omitempty"`
+	Hint      string          `json:"hint,omitempty"`
 	// Usage errors exit with code 2 and are labelled as usage errors in text mode.
-	Usage bool
-	// ExitCode overrides the default exit code when non-zero.
-	ExitCode int
+	Usage bool `json:"-"`
 }
 
 func (e *cliError) exitCode() int {
-	if e.ExitCode != 0 {
-		return e.ExitCode
-	}
 	if e.Usage {
 		return 2
 	}
@@ -71,13 +66,5 @@ func apiErrorToCLI(err error, loc *time.Location) *cliError {
 
 type errorEnvelope struct {
 	Success bool      `json:"success"`
-	Error   errorBody `json:"error"`
-}
-
-type errorBody struct {
-	Code      string          `json:"code"`
-	Message   string          `json:"message"`
-	Status    int             `json:"status,omitempty"`
-	RateLimit *v2ex.RateLimit `json:"rate_limit,omitempty"`
-	Hint      string          `json:"hint,omitempty"`
+	Error   *cliError `json:"error"`
 }
