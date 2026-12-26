@@ -1,5 +1,5 @@
 GO ?= go
-VERSION ?= 0.1.0
+VERSION ?= 0.1.1
 BIN := bin/v2ex
 
 .PHONY: build install test vet fmt dist smoke clean
