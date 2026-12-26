@@ -1,0 +1,12 @@
+# Local secrets
+.env
+.env.*
+!.env.example
+
+# Build output
+/bin/
+/dist/
+/v2ex
+*.test
+*.out
+coverage.txt
