@@ -217,8 +217,8 @@ GitHub Actions 工作流位于 `.github/workflows/`，所有 Action 固定到完
 | Job | 内容 |
 | --- | --- |
 | `lint` | `gofmt` 格式检查、`go vet ./...`、`bash -n scripts/*.sh` |
-| `test` | 矩阵：Ubuntu / macOS / Windows × Go `1.22.x`（`go.mod` 最低版本）与 `stable`；Ubuntu + stable 运行 `go test -race` 并把覆盖率写入 Job Summary |
-| `build` | 运行 `scripts/build-release.sh 0.0.0-ci` 交叉编译全部发布目标，校验 `checksums.txt`，解压并冒烟测试 Linux 二进制 |
+| `test` | 矩阵：Ubuntu 与 Windows 测试 Go `1.22.x`（`go.mod` 最低版本）和 `stable`；macOS 测试 `stable`（Go 1.22 测试二进制与当前 macOS arm64 runner 不兼容）；Ubuntu + stable 运行 `go test -race` 并把覆盖率写入 Job Summary |
+| `build` | 使用最新 `stable` Go 运行 `scripts/build-release.sh 0.0.0-ci` 交叉编译全部发布目标，校验 `checksums.txt`，解压并冒烟测试 Linux 二进制 |
 
 测试完全基于 `httptest`，不需要真实 `V2EX_TOKEN`，也不访问 V2EX API。项目没有第三方 Go 模块，因此显式关闭 `setup-go` 的模块缓存。
 
@@ -226,8 +226,8 @@ GitHub Actions 工作流位于 `.github/workflows/`，所有 Action 固定到完
 
 触发条件：推送 `v*` 标签，或在 Actions 页面手动运行 `Release` 并填写已存在的标签（例如 `v0.1.0`）。
 
-1. `verify`：校验标签格式为 `v<major>.<minor>.<patch>`（可带 `-prerelease` / `+build`），执行格式检查、`go vet`、`go test -race` 和脚本语法检查。
-2. `release`（仅此 Job 拥有 `contents: write`）：调用 `scripts/build-release.sh` 构建 6 个目标（Linux/macOS/Windows × amd64/arm64，`CGO_ENABLED=0`、`-trimpath`、`-s -w`），生成 `tar.gz` / `zip` 与 `checksums.txt`，校验校验和并冒烟测试 Linux 二进制，然后用 `gh release create` 创建 GitHub Release 并自动生成发布说明。
+1. `verify`：校验标签格式为 `v<major>.<minor>.<patch>`（可带 `-prerelease` / `+build`），使用最新 `stable` Go 执行格式检查、`go vet`、`go test -race` 和脚本语法检查。
+2. `release`（仅此 Job 拥有 `contents: write`）：使用最新 `stable` Go 调用 `scripts/build-release.sh` 构建 6 个目标（Linux/macOS/Windows × amd64/arm64，`CGO_ENABLED=0`、`-trimpath`、`-s -w`），生成 `tar.gz` / `zip` 与 `checksums.txt`，校验校验和并冒烟测试 Linux 二进制，然后用 `gh release create` 创建 GitHub Release 并自动生成发布说明。
 3. 带 `-` 的标签（如 `v0.2.0-rc.1`）自动标记为 prerelease；同名 Release 已存在时改为 `gh release upload --clobber`，重跑工作流是幂等的。
 
 发布新版本：
