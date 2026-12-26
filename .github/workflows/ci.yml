@@ -28,7 +28,6 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          # The project has no third-party Go modules, so there is nothing to cache.
           cache: false
       - name: Check formatting
         shell: bash
@@ -53,13 +52,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        go: ["1.22.x", "stable"]
+        go: ["1.23.x", "stable"]
         exclude:
-          # Go 1.22 test binaries abort on current macOS arm64 runners with
+          # Go 1.23 test binaries abort on current macOS arm64 runners with
           # "missing LC_UUID load command". Keep minimum-version coverage on
           # Linux and Windows; macOS is tested with the current stable Go.
           - os: macos-latest
-            go: "1.22.x"
+            go: "1.23.x"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
