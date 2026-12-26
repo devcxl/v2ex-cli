@@ -12,6 +12,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/toon-format/toon-go"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -499,4 +502,92 @@ func requireSingleRequest(t *testing.T, mock *mockAPI) recordedRequest {
 		t.Fatalf("expected 1 request, got %d: %+v", len(requests), requests)
 	}
 	return requests[0]
+}
+
+func requireErrorEnvelope(t *testing.T, stderr, format, wantCode string) map[string]any {
+	t.Helper()
+	var doc map[string]any
+	switch format {
+	case "json":
+		doc = decodeJSONMap(t, stderr)
+	case "yaml":
+		if err := yaml.Unmarshal([]byte(stderr), &doc); err != nil {
+			t.Fatalf("invalid YAML error output: %v\n%s", err, stderr)
+		}
+	case "toon":
+		if err := toon.UnmarshalString(stderr, &doc); err != nil {
+			t.Fatalf("invalid TOON error output: %v\n%s", err, stderr)
+		}
+	default:
+		t.Fatalf("unsupported error format %q", format)
+	}
+	if doc["success"] != false {
+		t.Errorf("success = %v, want false", doc["success"])
+	}
+	errorObject, ok := doc["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("error field missing or not an object: %#v", doc)
+	}
+	if errorObject["code"] != wantCode {
+		t.Errorf("error.code = %v, want %q", errorObject["code"], wantCode)
+	}
+	return errorObject
+}
+
+func requireTOONEqual(t *testing.T, got, want string) {
+	t.Helper()
+	var gotValue any
+	if err := toon.UnmarshalString(got, &gotValue); err != nil {
+		t.Fatalf("invalid TOON: %v\n%s", err, got)
+	}
+	var wantValue any
+	if err := json.Unmarshal([]byte(want), &wantValue); err != nil {
+		t.Fatalf("invalid want JSON: %v", err)
+	}
+	if !reflect.DeepEqual(gotValue, wantValue) {
+		t.Fatalf("TOON mismatch\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func requireYAMLEqual(t *testing.T, got, want string) {
+	t.Helper()
+	var gotValue any
+	if err := yaml.Unmarshal([]byte(got), &gotValue); err != nil {
+		t.Fatalf("invalid YAML: %v\n%s", err, got)
+	}
+	var wantValue any
+	if err := yaml.Unmarshal([]byte(want), &wantValue); err != nil {
+		t.Fatalf("invalid want JSON: %v", err)
+	}
+	if !reflect.DeepEqual(gotValue, wantValue) {
+		t.Fatalf("YAML mismatch\n got: %s\nwant: %s", got, want)
+	}
+}
+
+func requireErrorAny(t *testing.T, stderr, wantCode string) map[string]any {
+	t.Helper()
+	trimmed := strings.TrimSpace(stderr)
+	var doc map[string]any
+	if strings.HasPrefix(trimmed, "{") {
+		doc = decodeJSONMap(t, stderr)
+	} else {
+		if err := yaml.Unmarshal([]byte(stderr), &doc); err != nil {
+			t.Fatalf("invalid structured error output: %v\n%s", err, stderr)
+		}
+	}
+	if doc["success"] != false {
+		t.Errorf("success = %v, want false", doc["success"])
+	}
+	errorObject, ok := doc["error"].(map[string]any)
+	if !ok {
+		t.Fatalf("error field missing or not an object: %#v\n%s", doc, stderr)
+	}
+	if errorObject["code"] != wantCode {
+		t.Errorf("error.code = %v, want %q", errorObject["code"], wantCode)
+	}
+	return errorObject
+}
+
+func toonUnmarshalInto(s string, v any) error {
+	return toon.UnmarshalString(s, v)
 }

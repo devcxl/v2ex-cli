@@ -28,7 +28,7 @@ check_ok() {
   shift 2
   local output status
   set +e
-  output="$("$BIN" "$@" 2>"$ERR_FILE")"
+  output="$("$BIN" --format json "$@" 2>"$ERR_FILE")"
   status=$?
   set -e
   if [[ $status -ne 0 ]]; then
@@ -49,7 +49,7 @@ check_err() {
   shift 3
   local output status
   set +e
-  output="$("$BIN" "$@" 2>"$ERR_FILE")"
+  output="$("$BIN" --format json "$@" 2>"$ERR_FILE")"
   status=$?
   set -e
   if [[ $status -ne $want_exit ]]; then

@@ -26,9 +26,9 @@ const (
 
 // RateLimit mirrors the X-Rate-Limit-* response headers.
 type RateLimit struct {
-	Limit     int   `json:"limit"`
-	Remaining int   `json:"remaining"`
-	Reset     int64 `json:"reset"`
+	Limit     int   `json:"limit" yaml:"limit"`
+	Remaining int   `json:"remaining" yaml:"remaining"`
+	Reset     int64 `json:"reset" yaml:"reset"`
 }
 
 func (r RateLimit) Present() bool {

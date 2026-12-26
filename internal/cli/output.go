@@ -5,64 +5,102 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/devcxl/v2ex-cli/internal/v2ex"
+	"github.com/spf13/cobra"
+	"github.com/toon-format/toon-go"
+	"gopkg.in/yaml.v3"
 )
 
 type outputOptions struct {
-	format    string // "json" or "text"
+	format    string // "toon", "json", "yaml" or "table"
 	compact   bool
 	selectors []string
 	showToken bool
 }
 
-func (a *App) resolveOutput(p *parsedArgs) (outputOptions, *cliError) {
-	pref := "auto"
-	rawFormat, formatSet := p.stringValue("format")
-	if formatSet {
-		pref = strings.ToLower(strings.TrimSpace(rawFormat))
+const supportsSelectAnnotation = "supportsSelect"
+
+var supportsSelectAnnotations = map[string]string{supportsSelectAnnotation: "true"}
+
+func validFormat(format string) bool {
+	switch format {
+	case "toon", "json", "yaml", "table":
+		return true
+	default:
+		return false
+	}
+}
+
+func flagChanged(cmd *cobra.Command, name string) bool {
+	if f := cmd.Flags().Lookup(name); f != nil {
+		return f.Changed
+	}
+	if f := cmd.InheritedFlags().Lookup(name); f != nil {
+		return f.Changed
+	}
+	if f := cmd.PersistentFlags().Lookup(name); f != nil {
+		return f.Changed
+	}
+	return false
+}
+
+func (s *session) resolveOutput(cmd *cobra.Command) (outputOptions, error) {
+	formatSet := flagChanged(cmd, "format")
+	pref := strings.ToLower(strings.TrimSpace(s.format))
+	if !formatSet {
+		pref = "toon"
 	}
 
-	if p.isSet("json") && p.boolValue("json") {
+	if flagChanged(cmd, "json") && s.jsonFlag {
 		if formatSet && pref != "json" {
 			return outputOptions{}, usageError("option_conflict",
-				fmt.Sprintf("选项冲突: --json 不能与 --format %s 同时使用", rawFormat),
-				"只保留其中一个选项，或使用 --format auto。")
+				fmt.Sprintf("选项冲突: --json 不能与 --format %s 同时使用", s.format),
+				"只保留其中一个选项，或使用 --format toon。")
 		}
 		pref = "json"
 	}
 
-	switch pref {
-	case "auto", "json", "text":
-	default:
+	if !validFormat(pref) {
 		return outputOptions{}, usageError("invalid_format",
-			fmt.Sprintf("无效的 --format 值 %q；可选值: auto、json、text", rawFormat),
-			"auto 在终端输出 text，在管道或重定向时输出 json。")
+			fmt.Sprintf("无效的 --format 值 %q；可选值: toon、json、yaml、table", s.format),
+			"默认使用 toon；需要完整 JSON 时使用 --format json。")
 	}
 
-	compact := p.boolValue("compact")
+	compact := flagChanged(cmd, "compact") && s.compact
+	if compact {
+		if formatSet && pref != "json" {
+			return outputOptions{}, usageError("option_conflict",
+				"--compact 只适用于 JSON 输出，不能与 --format "+s.format+" 同时使用",
+				"去掉 --format，或移除 --compact。")
+		}
+		pref = "json"
+	}
+
 	var selectors []string
-	if raw, ok := p.stringValue("select"); ok {
-		parsed, err := parseSelectors(raw)
+	if flagChanged(cmd, "select") {
+		parsed, err := parseSelectors(s.selectFlag)
 		if err != nil {
 			return outputOptions{}, usageError("invalid_select", err.Error(),
 				"示例: --select id,title,member.username")
 		}
 		selectors = parsed
 	}
-
-	forceJSON := compact || len(selectors) > 0
-	if forceJSON && pref == "text" {
-		return outputOptions{}, usageError("option_conflict",
-			"--compact 和 --select 只适用于 JSON 输出，不能与 --format text 同时使用",
-			"去掉 --format text，或移除 --compact / --select。")
+	if len(selectors) > 0 && cmd.Annotations[supportsSelectAnnotation] != "true" {
+		key := strings.TrimPrefix(cmd.CommandPath(), "v2ex ")
+		return outputOptions{}, usageError("flag_not_allowed",
+			fmt.Sprintf("选项 --select 不适用于命令 %q（仅支持返回数据的查询命令）", key),
+			fmt.Sprintf("运行 'v2ex %s --help' 查看用法。", key))
 	}
 
 	return outputOptions{
-		format:    a.pickFormat(pref, forceJSON),
+		format:    pref,
 		compact:   compact,
 		selectors: selectors,
-		showToken: p.boolValue("show-token"),
+		showToken: s.showToken,
 	}, nil
 }
 
@@ -100,30 +138,107 @@ func parseSelectors(raw string) ([]string, error) {
 	return selectors, nil
 }
 
-// outputForParsed derives an error-output mode from parsed flags without
-// requiring the full option set to be valid. Explicit --json (or --format
-// json) and --compact/--select intent survive errors in other output options.
-func (a *App) outputForParsed(p *parsedArgs) outputOptions {
-	pref := "auto"
-	if raw, ok := p.stringValue("format"); ok {
-		pref = normalizeFormatPref(raw)
+// detectOutputIntent scans raw arguments for output-related flags. It is used
+// only when parsing or command resolution fails before options are validated.
+func (a *App) detectOutputIntent(args []string) outputOptions {
+	pref := "toon"
+	formatSet := false
+	jsonTrue := false
+	compact := false
+
+	setFormat := func(raw string) {
+		formatSet = true
+		if v := strings.ToLower(strings.TrimSpace(raw)); validFormat(v) {
+			pref = v
+		} else {
+			pref = "toon"
+		}
 	}
-	if p.isSet("json") && p.boolValue("json") {
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		switch {
+		case arg == "--json":
+			jsonTrue = true
+		case strings.HasPrefix(arg, "--json="):
+			if v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--json=")); err == nil && v {
+				jsonTrue = true
+			}
+		case arg == "--compact":
+			compact = true
+		case strings.HasPrefix(arg, "--compact="):
+			if v, err := strconv.ParseBool(strings.TrimPrefix(arg, "--compact=")); err == nil {
+				compact = v
+			}
+		case arg == "--select":
+			i++
+		case strings.HasPrefix(arg, "--select="):
+		case arg == "--format" || arg == "-f":
+			if i+1 < len(args) {
+				i++
+				setFormat(args[i])
+			}
+		case strings.HasPrefix(arg, "--format="):
+			setFormat(strings.TrimPrefix(arg, "--format="))
+		case strings.HasPrefix(arg, "-f="):
+			setFormat(strings.TrimPrefix(arg, "-f="))
+		case strings.HasPrefix(arg, "-f") && len(arg) > 2:
+			setFormat(strings.TrimPrefix(arg[2:], "="))
+		}
+	}
+	if jsonTrue {
+		pref = "json"
+	} else if compact && !formatSet {
 		pref = "json"
 	}
-	return a.errorOutput(pref, p.boolValue("compact"), p.isSet("select"))
+	return outputOptions{format: pref, compact: compact && pref == "json"}
 }
 
-// errorOutput resolves how errors are rendered when the normal output options
-// may not be fully valid. An explicit text format wins; otherwise JSON is used
-// for explicit JSON, compact/select requests, or non-TTY output.
-func (a *App) errorOutput(pref string, compact, forceJSON bool) outputOptions {
-	if pref == "text" {
-		return outputOptions{format: "text", compact: compact}
+func decodeJSONDoc(raw []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
 	}
-	return outputOptions{
-		format:  a.pickFormat(pref, compact || forceJSON),
-		compact: compact,
+	return doc, nil
+}
+
+// normalizeForEncoding converts json.Number into native int/uint/float values
+// so TOON and YAML encoders keep integer precision and emit real numbers.
+func normalizeForEncoding(value any) any {
+	switch typed := value.(type) {
+	case json.Number:
+		s := typed.String()
+		if !strings.ContainsAny(s, ".eE") {
+			if i, err := strconv.ParseInt(s, 10, 64); err == nil {
+				return i
+			}
+			if u, err := strconv.ParseUint(s, 10, 64); err == nil {
+				return u
+			}
+		}
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			return f
+		}
+		return s
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for k, v := range typed {
+			out[k] = normalizeForEncoding(v)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, v := range typed {
+			out[i] = normalizeForEncoding(v)
+		}
+		return out
+	default:
+		return value
 	}
 }
 
@@ -141,14 +256,54 @@ func encodeJSON(w io.Writer, value any, compact bool) error {
 	return err
 }
 
-// writeJSONResponse writes the API envelope as UTF-8 JSON without HTML
-// escaping, optionally projecting result objects to selected fields.
-func (a *App) writeJSONResponse(out outputOptions, raw []byte) *cliError {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+func (a *App) encodeStructured(w io.Writer, out outputOptions, value any) error {
+	switch out.format {
+	case "json":
+		return encodeJSON(w, value, out.compact)
+	case "yaml":
+		data, err := yaml.Marshal(normalizeForEncoding(value))
+		if err != nil {
+			return err
+		}
+		_, err = w.Write(data)
+		return err
+	case "toon":
+		data, err := toon.Marshal(normalizeForEncoding(value))
+		if err != nil {
+			return err
+		}
+		if len(data) == 0 || data[len(data)-1] != '\n' {
+			data = append(data, '\n')
+		}
+		_, err = w.Write(data)
+		return err
+	default:
+		return fmt.Errorf("unsupported format %q", out.format)
+	}
+}
+
+func (a *App) writeFormatted(out outputOptions, doc any) *cliError {
+	if out.format == "table" {
+		text := renderTable(doc, out)
+		if _, err := io.WriteString(a.stdout(), text); err != nil {
+			return &cliError{Code: "output_error", Message: "写入输出失败: " + err.Error()}
+		}
+		return nil
+	}
+	if err := a.encodeStructured(a.stdout(), out, doc); err != nil {
+		return &cliError{Code: "output_error", Message: "写入输出失败: " + err.Error()}
+	}
+	return nil
+}
+
+func (s *session) respond(out outputOptions, resp *v2ex.Response, call *apiCall) error {
+	doc, err := decodeJSONDoc(resp.Raw)
+	if err != nil {
 		return &cliError{Code: "invalid_response", Message: "无法解析 API 返回的 JSON"}
+	}
+
+	if call.maskToken && !out.showToken {
+		maskTokenInDoc(doc)
 	}
 
 	if len(out.selectors) > 0 {
@@ -163,10 +318,26 @@ func (a *App) writeJSONResponse(out outputOptions, raw []byte) *cliError {
 		doc = projected
 	}
 
-	if err := encodeJSON(a.stdout(), doc, out.compact); err != nil {
-		return &cliError{Code: "output_error", Message: "写入输出失败: " + err.Error()}
+	if ce := s.app.writeFormatted(out, doc); ce != nil {
+		return ce
 	}
 	return nil
+}
+
+func maskTokenInDoc(doc any) {
+	envelope, ok := doc.(map[string]any)
+	if !ok {
+		return
+	}
+	result, ok := envelope["result"].(map[string]any)
+	if !ok {
+		return
+	}
+	token, ok := result["token"].(string)
+	if !ok || token == "" {
+		return
+	}
+	result["token"] = maskToken(token)
 }
 
 func projectResult(doc any, selectors []string) (any, bool) {
@@ -209,7 +380,6 @@ func projectResult(doc any, selectors []string) (any, bool) {
 		}
 		envelope["result"] = projection
 	default:
-		// Scalars and other shapes cannot be projected by field name.
 		return doc, false
 	}
 	return doc, true
@@ -256,8 +426,6 @@ func setProjectedPath(target map[string]any, path []string, value any) {
 		next, ok := current[segment].(map[string]any)
 		if !ok {
 			if _, exists := current[segment]; exists {
-				// A parent object was already selected in full; the child is
-				// necessarily present in it.
 				return
 			}
 			next = make(map[string]any)

@@ -9,13 +9,17 @@ import (
 )
 
 type cliError struct {
-	Code      string          `json:"code"`
-	Message   string          `json:"message"`
-	Status    int             `json:"status,omitempty"`
-	RateLimit *v2ex.RateLimit `json:"rate_limit,omitempty"`
-	Hint      string          `json:"hint,omitempty"`
-	// Usage errors exit with code 2 and are labelled as usage errors in text mode.
-	Usage bool `json:"-"`
+	Code      string          `json:"code" yaml:"code"`
+	Message   string          `json:"message" yaml:"message"`
+	Status    int             `json:"status,omitempty" yaml:"status,omitempty"`
+	RateLimit *v2ex.RateLimit `json:"rate_limit,omitempty" yaml:"rate_limit,omitempty"`
+	Hint      string          `json:"hint,omitempty" yaml:"hint,omitempty"`
+	// Usage errors exit with code 2 and are labelled as usage errors in table mode.
+	Usage bool `json:"-" yaml:"-"`
+}
+
+func (e *cliError) Error() string {
+	return e.Message
 }
 
 func (e *cliError) exitCode() int {
@@ -65,6 +69,6 @@ func apiErrorToCLI(err error, loc *time.Location) *cliError {
 }
 
 type errorEnvelope struct {
-	Success bool      `json:"success"`
-	Error   *cliError `json:"error"`
+	Success bool      `json:"success" yaml:"success"`
+	Error   *cliError `json:"error" yaml:"error"`
 }

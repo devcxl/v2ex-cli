@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -68,212 +69,45 @@ func (a *App) version() string {
 	return a.Version
 }
 
-func (a *App) versionString() string {
-	return "v2ex " + a.version()
-}
-
 func (a *App) userAgent() string {
 	return "v2ex-cli/" + a.version()
 }
 
 // Run executes one CLI invocation and returns the process exit code.
 func (a *App) Run(args []string) int {
-	p, err := parseArgs(args)
-	if err != nil {
-		out := a.detectOutputIntent(args)
-		return a.fail(out, usageError("invalid_usage", err.Error(), "运行 'v2ex --help' 查看用法。"))
-	}
+	s := newSession(a)
+	root := s.buildRoot()
+	root.SetArgs(args)
+	root.SetOut(a.stdout())
+	root.SetErr(a.stderr())
 
-	if p.boolValue("help") {
-		targets := p.positionals
-		if len(targets) > 0 && targets[0] == "help" {
-			targets = targets[1:]
-		}
-		return a.showHelp(targets, a.outputForParsed(p))
-	}
-	if p.boolValue("version") {
-		_, _ = fmt.Fprintln(a.stdout(), a.versionString())
+	err := root.Execute()
+	if err == nil {
 		return 0
 	}
-	if len(p.positionals) == 0 {
-		_, _ = io.WriteString(a.stdout(), topHelp)
-		return 0
+	ce := toCLIError(err)
+	out := s.out
+	if !s.outResolved {
+		out = a.detectOutputIntent(args)
 	}
-
-	switch p.positionals[0] {
-	case "help":
-		return a.showHelp(p.positionals[1:], a.outputForParsed(p))
-	case "version":
-		return a.runVersion(p)
-	}
-
-	spec, rest, resolveErr := resolveCommand(p.positionals)
-	if resolveErr != nil {
-		return a.fail(a.outputForParsed(p), resolveErr)
-	}
-
-	out, outErr := a.resolveOutput(p)
-	if outErr != nil {
-		return a.fail(a.outputForParsed(p), outErr)
-	}
-	if err := validateFlags(p, spec); err != nil {
-		return a.fail(out, usageError("flag_not_allowed", err.Error(), hintForCommand(spec)))
-	}
-	if argErr := checkArgCount(spec, rest); argErr != nil {
-		if argErr.Hint == "" {
-			argErr.Hint = hintForCommand(spec)
-		}
-		return a.fail(out, argErr)
-	}
-
-	return a.execute(out, p, spec, rest)
+	return a.fail(out, ce)
 }
 
-func (a *App) showHelp(targets []string, out outputOptions) int {
-	text, err := helpFor(targets)
-	if err != nil {
-		return a.fail(out, usageError("unknown_help_topic", err.Error(), "运行 'v2ex --help' 查看全部命令。"))
+func toCLIError(err error) *cliError {
+	var ce *cliError
+	if errors.As(err, &ce) {
+		return ce
 	}
-	_, _ = io.WriteString(a.stdout(), text)
-	return 0
-}
-
-func (a *App) runVersion(p *parsedArgs) int {
-	out, outErr := a.resolveOutput(p)
-	if outErr != nil {
-		return a.fail(a.outputForParsed(p), outErr)
+	msg := err.Error()
+	lower := strings.ToLower(msg)
+	switch {
+	case strings.HasPrefix(lower, "unknown command"):
+		return usageError("unknown_command", msg, "运行 'v2ex --help' 查看全部命令。")
+	case strings.Contains(lower, "unknown help topic"):
+		return usageError("unknown_help_topic", msg, "运行 'v2ex --help' 查看全部命令。")
+	default:
+		return usageError("invalid_usage", msg, "运行 'v2ex --help' 查看用法。")
 	}
-	spec := commandSpec{key: "version", group: "version", allowedFlags: noLocalFlags}
-	if len(p.positionals) > 1 {
-		return a.fail(out, usageError("unexpected_argument",
-			fmt.Sprintf("命令 %q 不接受位置参数，但收到 %q", "version", strings.Join(p.positionals[1:], " ")),
-			"运行 'v2ex version' 或 'v2ex --help'。"))
-	}
-	if err := validateFlags(p, spec); err != nil {
-		return a.fail(out, usageError("flag_not_allowed", err.Error(), hintForCommand(spec)))
-	}
-	return a.printVersion(out)
-}
-
-func (a *App) printVersion(out outputOptions) int {
-	if out.format == "json" {
-		payload := struct {
-			Version string `json:"version"`
-		}{Version: a.version()}
-		if err := encodeJSON(a.stdout(), payload, out.compact); err != nil {
-			return a.fail(out, &cliError{Code: "output_error", Message: "写入输出失败: " + err.Error()})
-		}
-		return 0
-	}
-	_, _ = fmt.Fprintln(a.stdout(), a.versionString())
-	return 0
-}
-
-func (a *App) execute(out outputOptions, p *parsedArgs, spec commandSpec, args []string) int {
-	call, callErr := prepareCall(spec, args, p)
-	if callErr != nil {
-		if callErr.Hint == "" {
-			callErr.Hint = hintForCommand(spec)
-		}
-		return a.fail(out, callErr)
-	}
-
-	baseURL := v2ex.DefaultBaseURL
-	if raw, ok := p.stringValue("base-url"); ok {
-		if strings.TrimSpace(raw) == "" {
-			return a.fail(out, usageError("invalid_base_url", "API 根地址不能为空",
-				"示例: --base-url https://www.v2ex.com/api/v2"))
-		}
-		normalized, err := v2ex.NormalizeBaseURL(raw)
-		if err != nil {
-			return a.fail(out, usageError("invalid_base_url", err.Error(), "示例: --base-url https://www.v2ex.com/api/v2"))
-		}
-		baseURL = normalized
-	}
-
-	timeout := v2ex.DefaultTimeout
-	if raw, ok := p.stringValue("timeout"); ok {
-		d, err := time.ParseDuration(strings.TrimSpace(raw))
-		if err != nil || d <= 0 {
-			return a.fail(out, usageError("invalid_timeout",
-				fmt.Sprintf("无效的 --timeout 值 %q：需要大于 0 的时长，例如 20s 或 1m", raw),
-				"示例: --timeout 30s"))
-		}
-		timeout = d
-	}
-
-	needsPrompt := false
-	if call.confirmPrompt != "" {
-		var confirmErr *cliError
-		needsPrompt, confirmErr = a.requireConfirmation(out, p)
-		if confirmErr != nil {
-			return a.fail(out, confirmErr)
-		}
-	}
-
-	token, err := v2ex.ResolveToken(a.getenv(), a.Dir)
-	if err != nil {
-		return a.fail(out, &cliError{
-			Code:    "auth_missing",
-			Message: "缺少 V2EX_TOKEN：请设置环境变量 V2EX_TOKEN，或在当前目录的 .env 文件中配置。",
-			Hint:    "在当前目录的 .env 中写入 V2EX_TOKEN=<你的令牌>，或执行 export V2EX_TOKEN=<你的令牌>；请勿提交 .env。",
-		})
-	}
-
-	if needsPrompt {
-		if confirmErr := a.promptConfirmation(call.confirmPrompt); confirmErr != nil {
-			return a.fail(out, confirmErr)
-		}
-	}
-
-	client, err := v2ex.NewClient(baseURL, token, a.userAgent(), timeout)
-	if err != nil {
-		return a.fail(out, &cliError{Code: "internal_error", Message: "初始化 API 客户端失败: " + err.Error()})
-	}
-	resp, err := client.Do(context.Background(), v2ex.Request{
-		Method: call.method,
-		Path:   call.path,
-		Query:  call.query,
-		Body:   call.body,
-	})
-	if err != nil {
-		return a.fail(out, apiErrorToCLI(err, a.loc()))
-	}
-	return a.respond(out, resp, call)
-}
-
-func (a *App) respond(out outputOptions, resp *v2ex.Response, call *apiCall) int {
-	if out.format == "json" {
-		if err := a.writeJSONResponse(out, resp.Raw); err != nil {
-			return a.fail(out, err)
-		}
-		return 0
-	}
-	text, err := renderText(resp, call, out, a.loc())
-	if err != nil {
-		return a.fail(out, &cliError{
-			Code:    "render_error",
-			Message: "无法生成文本输出: " + err.Error(),
-			Hint:    "可使用 --format json 查看 API 返回的原始数据。",
-		})
-	}
-	if _, err := io.WriteString(a.stdout(), text); err != nil {
-		return a.fail(out, &cliError{Code: "output_error", Message: "写入输出失败: " + err.Error()})
-	}
-	return 0
-}
-
-// requireConfirmation decides whether a mutation needs an interactive prompt.
-// Non-interactive and JSON invocations must pass --yes; this is checked before
-// credentials so that usage errors are reported consistently without a token.
-func (a *App) requireConfirmation(out outputOptions, p *parsedArgs) (needsPrompt bool, err *cliError) {
-	if p.boolValue("yes") {
-		return false, nil
-	}
-	if out.format != "text" || !a.StdinIsTTY {
-		return false, usageError("confirmation_required", "该操作需要确认：请传入 --yes", "非交互模式以及 JSON 输出不会弹出确认提示。")
-	}
-	return true, nil
 }
 
 func (a *App) promptConfirmation(prompt string) *cliError {
@@ -290,9 +124,10 @@ func (a *App) promptConfirmation(prompt string) *cliError {
 }
 
 func (a *App) fail(out outputOptions, e *cliError) int {
-	if out.format == "json" {
+	switch out.format {
+	case "json", "yaml", "toon":
 		payload := errorEnvelope{Success: false, Error: e}
-		if err := encodeJSON(a.stderr(), payload, out.compact); err != nil {
+		if err := a.encodeStructured(a.stderr(), out, payload); err != nil {
 			_, _ = fmt.Fprintf(a.stderr(), "错误: %s\n", e.Message)
 		}
 		return e.exitCode()
@@ -307,4 +142,17 @@ func (a *App) fail(out outputOptions, e *cliError) int {
 		_, _ = fmt.Fprintf(a.stderr(), "提示: %s\n", e.Hint)
 	}
 	return e.exitCode()
+}
+
+func (a *App) doRequest(baseURL, token string, timeout time.Duration, call *apiCall) (*v2ex.Response, error) {
+	client, err := v2ex.NewClient(baseURL, token, a.userAgent(), timeout)
+	if err != nil {
+		return nil, err
+	}
+	return client.Do(context.Background(), v2ex.Request{
+		Method: call.method,
+		Path:   call.path,
+		Query:  call.query,
+		Body:   call.body,
+	})
 }
