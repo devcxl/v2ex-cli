@@ -2,7 +2,7 @@ GO ?= go
 VERSION ?= 0.1.0
 BIN := bin/v2ex
 
-.PHONY: build install test vet fmt smoke clean
+.PHONY: build install test vet fmt dist smoke clean
 
 build:
 	@mkdir -p $(dir $(BIN))
@@ -20,8 +20,11 @@ vet:
 fmt:
 	gofmt -w cmd internal
 
+dist:
+	./scripts/build-release.sh "$(VERSION)" "$(CURDIR)/dist"
+
 smoke: build
 	V2EX_BIN=$(CURDIR)/$(BIN) ./scripts/smoke.sh
 
 clean:
-	rm -rf bin
+	rm -rf bin dist
