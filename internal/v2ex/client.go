@@ -148,7 +148,7 @@ func (c *Client) do(ctx context.Context, spec Request) (*Response, error) {
 		ctx = context.Background()
 	}
 	if spec.Path == "" || !strings.HasPrefix(spec.Path, "/") {
-		return nil, &Error{Code: "invalid_request", Message: "API 请求路径无效"}
+		return nil, newError("invalid_request", "API 请求路径无效", 0, nil)
 	}
 	rawURL := c.BaseURL + spec.Path
 	if len(spec.Query) > 0 {
@@ -160,14 +160,14 @@ func (c *Client) do(ctx context.Context, spec Request) (*Response, error) {
 	if hasBody {
 		encoded, err := json.Marshal(spec.Body)
 		if err != nil {
-			return nil, &Error{Code: "invalid_request", Message: "无法编码请求体"}
+			return nil, newError("invalid_request", "无法编码请求体", 0, nil)
 		}
 		body = bytes.NewReader(encoded)
 	}
 
 	httpReq, err := http.NewRequestWithContext(ctx, spec.Method, rawURL, body)
 	if err != nil {
-		return nil, &Error{Code: "invalid_request", Message: "无法创建 HTTP 请求"}
+		return nil, newError("invalid_request", "无法创建 HTTP 请求", 0, nil)
 	}
 	httpReq.Header.Set("Authorization", "Bearer "+c.Token)
 	httpReq.Header.Set("Accept", "application/json")
@@ -196,12 +196,7 @@ func (c *Client) do(ctx context.Context, spec Request) (*Response, error) {
 	ok := status >= 200 && status < 300
 
 	if len(data) > maxResponseBodySize {
-		return nil, &Error{
-			Code:      "invalid_response",
-			Message:   fmt.Sprintf("API 响应超过 %d MB 上限", maxResponseBodySize>>20),
-			Status:    status,
-			RateLimit: ratePtr,
-		}
+		return nil, invalidResponseError(status, ratePtr, "API 响应超过 %d MB 上限", maxResponseBodySize>>20)
 	}
 
 	trimmed := bytes.TrimSpace(data)
@@ -221,78 +216,65 @@ func (c *Client) do(ctx context.Context, spec Request) (*Response, error) {
 			}, nil
 		}
 		if ok {
-			return nil, &Error{
-				Code:      "invalid_response",
-				Message:   fmt.Sprintf("API 返回了空响应体（HTTP %d）", status),
-				Status:    status,
-				RateLimit: ratePtr,
-			}
+			return nil, invalidResponseError(status, ratePtr, "API 返回了空响应体（HTTP %d）", status)
 		}
-		return nil, &Error{
-			Code:      statusErrorCode(status),
-			Message:   fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)),
-			Status:    status,
-			RateLimit: ratePtr,
-		}
+		return nil, httpStatusError(status, nil, ratePtr)
 	}
 
 	if trimmed[0] != '{' {
 		if !ok {
-			msg := extractHTMLTitle(trimmed)
-			if msg == "" {
-				msg = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)))
-			}
-			return nil, &Error{Code: statusErrorCode(status), Message: msg, Status: status, RateLimit: ratePtr}
+			return nil, httpStatusError(status, trimmed, ratePtr)
 		}
-		return nil, &Error{
-			Code:      "invalid_response",
-			Message:   fmt.Sprintf("API 返回了非 JSON 对象响应（HTTP %d）", status),
-			Status:    status,
-			RateLimit: ratePtr,
-		}
+		return nil, invalidResponseError(status, ratePtr, "API 返回了非 JSON 对象响应（HTTP %d）", status)
 	}
 
 	var env Envelope
 	if err := json.Unmarshal(trimmed, &env); err != nil {
 		if !ok {
-			msg := extractHTMLTitle(trimmed)
-			if msg == "" {
-				msg = strings.TrimSpace(fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)))
-			}
-			return nil, &Error{Code: statusErrorCode(status), Message: msg, Status: status, RateLimit: ratePtr}
+			return nil, httpStatusError(status, trimmed, ratePtr)
 		}
-		return nil, &Error{
-			Code:      "invalid_response",
-			Message:   fmt.Sprintf("无法解析 API 返回的 JSON（HTTP %d）", status),
-			Status:    status,
-			RateLimit: ratePtr,
-		}
+		return nil, invalidResponseError(status, ratePtr, "无法解析 API 返回的 JSON（HTTP %d）", status)
 	}
 
 	if !ok {
 		msg := strings.TrimSpace(env.Message)
 		if msg == "" {
-			msg = fmt.Sprintf("HTTP %d %s", status, http.StatusText(status))
+			msg = httpStatusText(status)
 		}
-		return nil, &Error{Code: statusErrorCode(status), Message: msg, Status: status, RateLimit: ratePtr}
+		return nil, newError(statusErrorCode(status), msg, status, ratePtr)
 	}
 	if env.Success == nil {
-		return nil, &Error{
-			Code:      "invalid_response",
-			Message:   fmt.Sprintf("API 响应缺少 success 字段（HTTP %d）", status),
-			Status:    status,
-			RateLimit: ratePtr,
-		}
+		return nil, invalidResponseError(status, ratePtr, "API 响应缺少 success 字段（HTTP %d）", status)
 	}
 	if !*env.Success {
 		msg := strings.TrimSpace(env.Message)
 		if msg == "" {
 			msg = "API 请求失败"
 		}
-		return nil, &Error{Code: "api_error", Message: msg, Status: status, RateLimit: ratePtr}
+		return nil, newError("api_error", msg, status, ratePtr)
 	}
 
 	return &Response{StatusCode: status, Raw: append([]byte(nil), trimmed...), Envelope: env, RateLimit: rate}, nil
+}
+
+func newError(code, message string, status int, rate *RateLimit) *Error {
+	return &Error{Code: code, Message: message, Status: status, RateLimit: rate}
+}
+
+func invalidResponseError(status int, rate *RateLimit, format string, args ...any) *Error {
+	return newError("invalid_response", fmt.Sprintf(format, args...), status, rate)
+}
+
+func httpStatusText(status int) string {
+	return strings.TrimSpace(fmt.Sprintf("HTTP %d %s", status, http.StatusText(status)))
+}
+
+func httpStatusError(status int, body []byte, rate *RateLimit) *Error {
+	message := extractHTMLTitle(body)
+	if message == "" {
+		message = httpStatusText(status)
+	}
+	return newError(statusErrorCode(status), message, status, rate)
 }
 
 func (c *Client) scrubError(err error) error {
@@ -322,16 +304,16 @@ func redactSecrets(message, token string) string {
 
 func transportError(err error) *Error {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return &Error{Code: "timeout", Message: "请求 V2EX API 超时: " + err.Error()}
+		return newError("timeout", "请求 V2EX API 超时: "+err.Error(), 0, nil)
 	}
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
-		return &Error{Code: "timeout", Message: "请求 V2EX API 超时: " + err.Error()}
+		return newError("timeout", "请求 V2EX API 超时: "+err.Error(), 0, nil)
 	}
 	if errors.Is(err, context.Canceled) {
-		return &Error{Code: "network_error", Message: "请求 V2EX API 已取消: " + err.Error()}
+		return newError("network_error", "请求 V2EX API 已取消: "+err.Error(), 0, nil)
 	}
-	return &Error{Code: "network_error", Message: "请求 V2EX API 失败: " + err.Error()}
+	return newError("network_error", "请求 V2EX API 失败: "+err.Error(), 0, nil)
 }
 
 func statusErrorCode(status int) string {
