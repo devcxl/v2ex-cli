@@ -7,7 +7,7 @@ import (
 	"github.com/devcxl/v2ex-cli/internal/cli"
 )
 
-var version = "0.1.1"
+var version = "0.2.0"
 
 func main() {
 	dir, err := os.Getwd()
